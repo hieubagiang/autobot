@@ -32,3 +32,7 @@ crypto_signals_state.json.tmp
 crypto_signals_state.json.lock
 crypto_signals_session.session
 crypto_signals_session.session-journal
+
+# CGV watcher runtime state
+data/cgv_watch_state.json
+data/cgv_watch_state.json.tmp

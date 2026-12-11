@@ -39,3 +39,16 @@ python itviec_google_login.py accounts_2.txt --workers 3
 - ✅ Chạy song song nhiều Chrome cùng lúc
 - ✅ Đánh dấu `DONE|` vào file accounts sau khi like thành công → retry an toàn
 - ✅ Report kết quả cuối session
+
+## CGV watcher (Avengers: Doomsday)
+
+Báo Telegram khi rạp trong wish list (mặc định `Vincom Royal City`) mở bán vé ngày 21/12/2026. Cần `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` trong `.env`.
+
+```bash
+python3 cgv_watch.py --test-telegram                 # gửi tin thử
+python3 cgv_watch.py --once --date 20261220          # test thật: ngày 20/12 đã có Royal City
+nohup python3 cgv_watch.py --interval 1m  > cgv_watch.log 2>&1 &   # poll mỗi 1 phút
+nohup python3 cgv_watch.py --interval 30m > cgv_watch.log 2>&1 &   # poll mỗi 30 phút
+python3 cgv_watch.py --cinema "Royal City" --cinema "Landmark 81"  # thêm rạp vào wish list
+python3 -m unittest discover -s tests -t .           # chạy test
+```
