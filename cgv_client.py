@@ -7,6 +7,7 @@ means "tickets for that cinema/day are on sale".
 
 from __future__ import annotations
 
+import html as htmllib
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -15,6 +16,7 @@ import requests
 
 SCHEDULE_URL = "https://www.cgv.vn/default/cinemas/product/ajaxschedule/"
 MOVIE_PAGE = "https://www.cgv.vn/default/avengers-doomsday.html"
+NOW_SHOWING_URL = "https://www.cgv.vn/default/movies/now-showing.html"
 
 # The F5 WAF rejects requests missing Content-Type / Origin / Referer / a browser User-Agent.
 HEADERS = {
@@ -91,5 +93,46 @@ def fetch_schedule(
     """POST the schedule query (date = YYYYMMDD). Raises on network error or non-200."""
     http = session or requests
     resp = http.post(SCHEDULE_URL, data={"id": movie_id, "dy": date}, headers=HEADERS, timeout=timeout)
+    resp.raise_for_status()
+    return resp.text
+
+
+_MOVIE_URL_RE = re.compile(r"^https://www\.cgv\.vn/default/([a-z0-9][a-z0-9\-]*)\.html(?:[?#]\S*)?$")
+
+
+def parse_movie_url(text: str) -> Optional[str]:
+    """Normalised https://www.cgv.vn/default/<slug>.html, or None (any other host/path is refused)."""
+    m = _MOVIE_URL_RE.match((text or "").strip())
+    return f"https://www.cgv.vn/default/{m.group(1)}.html" if m else None
+
+
+def parse_movie_page(page: str) -> "Optional[tuple[str, str]]":
+    """(movie_id, title) from a movie page, None if it has no booking button (e.g. not on sale yet)."""
+    idm = re.search(r"Quickbooking\('(\d+)'\)", page)
+    tm = re.search(r'property="og:title" content="([^"]*)"', page) or re.search(r"<title>(.*?)</title>", page, re.S)
+    if not idm or not tm:
+        return None
+    title = htmllib.unescape(tm.group(1)).split(" | ")[0].strip()
+    return (idm.group(1), title) if title else None
+
+
+def parse_now_showing(page: str) -> "list[tuple[str, str]]":
+    """[(movie_id, title)] for list entries that have a booking button."""
+    out = []
+    for block in page.split('<li class="film-lists')[1:]:
+        idm = re.search(r"Quickbooking\('(\d+)'\)", block)
+        tm = re.search(r'<h2 class="product-name"><a[^>]*title="([^"]*)"', block)
+        if idm and tm:
+            out.append((idm.group(1), htmllib.unescape(tm.group(1)).strip()))
+    return out
+
+
+def fetch_page(url: str, session: Optional[requests.Session] = None, timeout: int = 20) -> str:
+    """GET a www.cgv.vn page with browser-like headers. Refuses any other host."""
+    if not url.startswith("https://www.cgv.vn/"):
+        raise ValueError("only https://www.cgv.vn/ pages are fetched")
+    headers = {"User-Agent": HEADERS["User-Agent"], "Accept-Language": HEADERS["Accept-Language"],
+               "Accept": "text/html,application/xhtml+xml"}
+    resp = (session or requests).get(url, headers=headers, timeout=timeout)
     resp.raise_for_status()
     return resp.text

@@ -4,7 +4,9 @@ import unittest
 from argparse import Namespace
 
 from cgv_client import Showtime
-from cgv_watch import check_once, format_alert, load_state, parse_interval, pending_patterns
+import time
+from cgv_config import save_config, DEFAULTS, read_status
+from cgv_watch import check_once, effective_args, format_alert, idle_wait, load_state, parse_interval, pending_patterns, should_poll
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -51,7 +53,8 @@ class CheckOnceTests(unittest.TestCase):
 
     def run_check(self, body, notify, state=None, args=None):
         state = load_state(self.state_path) if state is None else state
-        return check_once(args or make_args(), state, notify, fetch=lambda *_: body, state_path=self.state_path)
+        return check_once(args or make_args(), state, notify, fetch=lambda *_: body, state_path=self.state_path,
+                          status_path=os.path.join(self.tmp.name, "status.json"))
 
     def test_alert_once_then_silent(self):
         notify = Recorder()
@@ -102,6 +105,72 @@ class CheckOnceTests(unittest.TestCase):
         with open(self.state_path, "w") as f:
             f.write("{not json")
         self.assertEqual(load_state(self.state_path), {"alerted": []})
+
+
+class ConfigDrivenTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = os.path.join(self.tmp.name, "cfg.json")
+
+    def test_alert_key_includes_movie_id(self):
+        state = {"alerted": []}
+        check_once(make_args(), state, Recorder(), fetch=lambda *_: read("cgv_20261220.html"))
+        self.assertEqual(state["alerted"], ["26029800|20261220|CGV Vincom Royal City"])
+
+    def test_other_movie_alerts_again(self):
+        state = {"alerted": []}
+        body = read("cgv_20261220.html")
+        notify = Recorder()
+        check_once(make_args(), state, notify, fetch=lambda *_: body)
+        other = make_args()
+        other.movie_id = "26025200"
+        self.assertEqual(check_once(other, state, notify, fetch=lambda *_: body), "alerted")
+        self.assertEqual(len(notify.texts), 2)
+
+    def test_status_written(self):
+        st = os.path.join(self.tmp.name, "status.json")
+        check_once(make_args(), {"alerted": []}, Recorder(), fetch=lambda *_: read("cgv_20261220.html"), status_path=st)
+        self.assertEqual(read_status(st)["result"], "alerted")
+        self.assertEqual(read_status(st)["cinemas"], 2)
+        check_once(make_args(), {"alerted": []}, Recorder(), fetch=lambda *_: read("cgv_blocked.html"), status_path=st)
+        self.assertEqual(read_status(st)["result"], "blocked")
+
+    def test_effective_args_reads_config(self):
+        save_config(self.cfg, dict(DEFAULTS, date="20261225", cinemas=["A", "B"], interval_s=1800))
+        a = effective_args(self.cfg, DEFAULTS)
+        self.assertEqual((a.date, a.cinema, a.interval_s, a.movie_id), ("20261225", ["A", "B"], 1800, "26029800"))
+
+    def test_effective_args_survives_corrupt_file(self):
+        with open(self.cfg, "w") as f:
+            f.write("garbage")
+        self.assertEqual(effective_args(self.cfg, DEFAULTS).cinema, DEFAULTS["cinemas"])
+
+    def test_should_poll(self):
+        args = make_args()
+        done = {"alerted": ["26029800|20261220|CGV Vincom Royal City"]}
+        self.assertTrue(should_poll(args, {"alerted": []}, False))
+        self.assertFalse(should_poll(args, done, False))
+        self.assertTrue(should_poll(args, done, True))
+
+    def test_idle_wait_times_out_without_change(self):
+        save_config(self.cfg, DEFAULTS)
+        start = time.time()
+        self.assertFalse(idle_wait(0.2, self.cfg, tick=0.05))
+        self.assertGreaterEqual(time.time() - start, 0.19)
+
+    def test_idle_wait_wakes_on_config_change(self):
+        save_config(self.cfg, DEFAULTS)
+        os.utime(self.cfg, (1, 1))
+        calls = {"n": 0}
+
+        def fake_sleep(_):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                save_config(self.cfg, dict(DEFAULTS, interval_s=1800))
+
+        self.assertTrue(idle_wait(60, self.cfg, tick=1, sleep=fake_sleep))
+        self.assertLess(calls["n"], 5)
 
 
 class AlertTextTests(unittest.TestCase):

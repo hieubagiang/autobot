@@ -40,15 +40,29 @@ python itviec_google_login.py accounts_2.txt --workers 3
 - ✅ Đánh dấu `DONE|` vào file accounts sau khi like thành công → retry an toàn
 - ✅ Report kết quả cuối session
 
-## CGV watcher (Avengers: Doomsday)
+## CGV watcher (theo dõi mở bán vé CGV)
 
-Báo Telegram khi rạp trong wish list (mặc định `Vincom Royal City`) mở bán vé ngày 21/12/2026. Cần `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` trong `.env`.
+Báo Telegram khi rạp trong wish list (mặc định `Vincom Royal City`) mở bán vé phim đang theo dõi
+(mặc định Avengers: Doomsday, ngày 21/12/2026). Cần `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` trong `.env`.
+
+**Cấu hình ngay trong Telegram** (qua `xeca-bot`, chỉ chat `TELEGRAM_CHAT_ID` dùng được; watcher áp dụng tức thì, không cần restart):
+
+```
+/cgv                          xem cấu hình + lần poll gần nhất
+/cgv poll 1m | 30m | <giây>   chu kỳ poll (tối thiểu 30 giây)
+/cgv movie                    chọn phim từ danh sách đang chiếu (nút bấm)
+/cgv movie <link CGV>         chọn phim theo link, vd https://www.cgv.vn/default/avengers-doomsday.html
+/cgv date 22/12               ngày theo dõi (dd/mm, dd/mm/yyyy, yyyymmdd)
+/cgv cinema                   liệt kê rạp đã có suất (✅ = đang theo dõi)
+/cgv cinema add <tên rạp>     thêm rạp (gõ đủ tên; không khớp rạp nào thì bot từ chối + gợi ý)
+/cgv cinema remove <tên rạp>
+```
+
+Cấu hình lưu ở `data/cgv_watch_config.json` (cờ dòng lệnh chỉ dùng để tạo file lần đầu). Dòng lệnh:
 
 ```bash
 python3 cgv_watch.py --test-telegram                 # gửi tin thử
-python3 cgv_watch.py --once --date 20261220          # test thật: ngày 20/12 đã có Royal City
-nohup python3 cgv_watch.py --interval 1m  > cgv_watch.log 2>&1 &   # poll mỗi 1 phút
-nohup python3 cgv_watch.py --interval 30m > cgv_watch.log 2>&1 &   # poll mỗi 30 phút
-python3 cgv_watch.py --cinema "Royal City" --cinema "Landmark 81"  # thêm rạp vào wish list
-python3 -m unittest discover -s tests -t .           # chạy test
+python3 cgv_watch.py --once --date 20261220          # test thật, không ghi file: 20/12 đã có Royal City
+python3 cgv_watch.py                                 # chạy liên tục (service cgv-watch trên server)
+python3 -m unittest discover -s tests -t .           # test (test hook bot cần Python >= 3.10)
 ```

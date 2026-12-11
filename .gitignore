@@ -36,3 +36,7 @@ crypto_signals_session.session-journal
 # CGV watcher runtime state
 data/cgv_watch_state.json
 data/cgv_watch_state.json.tmp
+data/cgv_watch_config.json
+data/cgv_watch_config.json.tmp
+data/cgv_watch_status.json
+data/cgv_watch_status.json.tmp

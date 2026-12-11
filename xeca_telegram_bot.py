@@ -23,6 +23,7 @@ under each /list item — buttons call the same handlers as the text commands):
   /setpassenger <phone> <tên...>                            - change passenger name/phone
   /start /stop /restart                                    - control xeca-watch.service
   /logs [n]                                                - last n lines of xeca-watch logs
+  /cgv [poll|movie|date|cinema ...]                        - configure the CGV showtime watcher (see cgv_control.py)
   /help                                                     - this list
 
 Usage:
@@ -65,6 +66,7 @@ from xeca_control import (
     run_booking,
     service_control,
 )
+import cgv_control
 from xeca_auto_book import describe_plan, plan_booking
 from xeca_state import DEFAULT_STATE_FILE, get_item, get_passenger_info, set_passenger, update_item
 
@@ -79,6 +81,7 @@ SETTIME_TTL_SECONDS = 120
 LONG_POLL_TIMEOUT = 25
 
 BOT_COMMANDS = [
+    {"command": "cgv", "description": "Cấu hình theo dõi vé CGV: poll / movie / date / cinema"},
     {"command": "add", "description": "Thêm vé cần theo dõi: <chiều> <ngày> [số lượng]"},
     {"command": "list", "description": "Xem watchlist"},
     {"command": "status", "description": "Trạng thái service + kiểm tra mở bán"},
@@ -240,6 +243,8 @@ class Bot:
         self.pending_confirm = None  # {"item_id", "code", "expires_at"}
         self.pending_time_request = None  # {"item_id", "expires_at"} — see cb_settime/handle_message
         self.instant_threads = {}  # item_id -> {"stop_event": Event, "thread": Thread}
+        self.cgv_paths = cgv_control.Paths()
+        self.cgv_net = cgv_control.Net()
 
     def send(self, text: str, parse_mode: str | None = None, reply_markup: dict | None = None):
         payload = {"chat_id": self.chat_id, "text": text}
@@ -369,6 +374,8 @@ class Bot:
                 reply = self.cb_settime(item_id)
             elif action == "paid":
                 reply = self.cmd_paid(item_id)
+            elif action == "cgvmovie":
+                reply = cgv_control.select_movie(item_id, self.cgv_paths, self.cgv_net)
             else:
                 reply = f"Không hiểu hành động: {data}"
         except Exception as e:
@@ -401,6 +408,7 @@ class Bot:
             "/restart": lambda r: service_control("restart"),
             "/logs": self.cmd_logs,
             "/tqtt": lambda r: self.cmd_tqtt(),
+            "/cgv": self.cmd_cgv,
             "/help": lambda r: self.cmd_help(),
         }
         if cmd == "/start" and rest.strip() == "":
@@ -434,7 +442,8 @@ class Bot:
             "/setpassenger <sđt> <tên> — đổi tên/SĐT hành khách dùng khi đặt vé thật\n"
             "/start /stop /restart — điều khiển service theo dõi\n"
             "/logs [n]\n"
-            "/tqtt — trạng thái đăng ký TQTT (is_open + service)"
+            "/tqtt — trạng thái đăng ký TQTT (is_open + service)\n"
+            "/cgv — cấu hình theo dõi vé CGV (poll, phim, ngày, rạp); gõ /cgv help để xem chi tiết"
         )
 
     def cmd_passenger(self) -> str:
@@ -565,6 +574,13 @@ class Bot:
             return "(không có log)"
         self.send(f"<pre>{html.escape(logs[-3500:])}</pre>", parse_mode="HTML")
         return ""
+
+    def cmd_cgv(self, rest: str) -> str:
+        text, markup = cgv_control.handle(rest, self.cgv_paths, self.cgv_net, datetime.now().date())
+        if markup:
+            self.send(text, reply_markup=markup)
+            return ""
+        return text
 
     def cmd_tqtt(self) -> str:
         try:
