@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import re
 import sys
 import time
 from datetime import datetime
@@ -95,15 +96,61 @@ def idle_wait(seconds: float, config_path: str, tick: float = 2.0, sleep: Callab
             return True
 
 
+TELEGRAM_LIMIT = 4000  # Telegram rejects text > 4096 chars with 400 Bad Request
+
+
+def scrub(text: str) -> str:
+    """Hide bot tokens (…/bot<id>:<secret>/…) that requests embeds in exception messages."""
+    return re.sub(r"bot\d+:[\w-]+", "bot***", text)
+
+
+def describe_error(e: Exception) -> str:
+    resp = getattr(e, "response", None)
+    body = ""
+    if resp is not None:
+        try:
+            body = " | " + resp.text[:200]
+        except Exception:
+            pass
+    return scrub(f"{e}{body}")
+
+
+def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> "list[str]":
+    """Split on line boundaries into chunks of at most `limit` chars."""
+    if len(text) <= limit:
+        return [text]
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > limit:  # a single over-long line: hard cut
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        if cur and len(cur) + 1 + len(line) > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    parts.append(cur)
+    return parts
+
+
 def _pretty_date(date: str) -> str:
     return f"{date[6:8]}/{date[4:6]}/{date[0:4]}"
 
 
 def format_alert(date: str, cinema: str, showtimes: "list[Showtime]", title: str = "Avengers: Doomsday") -> str:
+    """Showtimes grouped by room/format on one line each, plus the booking link of each group's first showtime
+    (one line per showtime with its own link made a 44-showtime cinema exceed Telegram's 4096-char limit)."""
     lines = [f"🎬 {title} đã MỞ BÁN tại {cinema} ngày {_pretty_date(date)}!", ""]
+    groups: dict = {}
     for s in showtimes:
-        label = " · ".join(x for x in (s.room, s.fmt) if x)
-        lines.append(f"{s.time}  {label}\n{s.url}")
+        groups.setdefault((s.room, s.fmt), []).append(s)
+    for (room, fmt), shows in groups.items():
+        label = " · ".join(x for x in (room, fmt) if x) or "Suất chiếu"
+        lines.append(f"{label}: {', '.join(s.time for s in shows)}")
+        lines.append(shows[0].url)
     return "\n".join(lines)
 
 
@@ -128,8 +175,8 @@ def check_once(
     try:
         body = fetch(args.movie_id, args.date)
     except Exception as e:
-        log(f"fetch lỗi: {e}")
-        return finish("error", detail=str(e)[:200])
+        log(f"fetch lỗi: {describe_error(e)}")
+        return finish("error", detail=describe_error(e)[:200])
 
     kind = classify_response(body)
     if kind == "blocked":
@@ -151,8 +198,8 @@ def check_once(
         try:
             notify(format_alert(args.date, name, shows, title))
         except Exception as e:
-            log(f"gửi Telegram lỗi: {e}")
-            return finish("error", cinemas=len(cinemas), detail="telegram")
+            log(f"gửi Telegram lỗi: {describe_error(e)}")
+            return finish("error", cinemas=len(cinemas), detail="telegram: " + describe_error(e)[:150])
         state["alerted"].append(_key(args.movie_id, args.date, name))
         if state_path:
             save_state(state_path, state)
@@ -167,7 +214,8 @@ def make_notify(token: Optional[str], chat_id: Optional[str]) -> Callable[[str],
     def notify(text: str):
         print(text, flush=True)
         if token and chat_id:
-            send_telegram_message(token, chat_id, text)
+            for chunk in split_message(text):
+                send_telegram_message(token, chat_id, chunk)
 
     return notify
 
@@ -252,10 +300,11 @@ def main():
             fails += 1
             if fails >= args.blocked_alert_after and not warned:
                 try:
-                    notify(f"⚠️ cgv_watch lỗi/bị chặn {fails} lần liên tiếp, vẫn đang thử lại.")
+                    detail = read_status(args.status_file).get("detail") or result
+                    notify(f"⚠️ cgv_watch lỗi/bị chặn {fails} lần liên tiếp ({detail}), vẫn đang thử lại.")
                     warned = True
                 except Exception as e:
-                    log(f"gửi cảnh báo lỗi: {e}")
+                    log(f"gửi cảnh báo lỗi: {describe_error(e)}")
         else:
             fails, warned = 0, False
 

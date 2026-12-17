@@ -6,7 +6,7 @@ from argparse import Namespace
 from cgv_client import Showtime
 import time
 from cgv_config import save_config, DEFAULTS, read_status
-from cgv_watch import check_once, effective_args, format_alert, idle_wait, load_state, parse_interval, pending_patterns, should_poll
+from cgv_watch import check_once, effective_args, format_alert, idle_wait, load_state, parse_interval, pending_patterns, scrub, should_poll, split_message
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -180,6 +180,50 @@ class AlertTextTests(unittest.TestCase):
         text = format_alert("20261220", "CGV Vincom Royal City", shows)
         for needle in ("Vincom Royal City", "11:50", "GOLDCLASS", "20/12/2026", "/site/054/seq/15514286"):
             self.assertIn(needle, text)
+
+
+class TelegramLimitTests(unittest.TestCase):
+    """Regression: 17/12 Royal City had 44 showtimes -> 5307-char alert -> Telegram 400 on every poll."""
+
+    def big_showtimes(self):
+        rooms = [("Rạp GOLDCLASS", "2D Phụ Đề Việt"), ("Rạp 3D", "3D Phụ Đề Việt"), ("Rạp LAMOUR", "3D Phụ Đề Việt"),
+                 ("Rạp SCREENX", "SCREENX-2D Phụ Đề Việt"), ("Rạp 2D", "2D Phụ Đề Việt")]
+        out = []
+        for i in range(44):
+            room, fmt = rooms[i % len(rooms)]
+            out.append(Showtime(f"{8 + i % 15:02d}:{(i * 7) % 60:02d}", room, fmt,
+                                f"https://www.cgv.vn/default/cinemas/booking/tickets/site/054/seq/{15539100 + i}/dy/20261221"))
+        return out
+
+    def test_alert_for_many_showtimes_fits_one_message(self):
+        shows = self.big_showtimes()
+        text = format_alert("20261221", "CGV Vincom Royal City", shows, "AVENGERS: NGÀY TẬN THẾ 2026")
+        self.assertLessEqual(len(text), 4096)
+        for s in shows:
+            self.assertIn(s.time, text)
+        self.assertIn(shows[0].url, text)
+
+    def test_alert_groups_by_room_and_format(self):
+        shows = self.big_showtimes()
+        text = format_alert("20261221", "CGV Vincom Royal City", shows)
+        self.assertEqual(text.count("GOLDCLASS"), 1)
+
+    def test_split_message_keeps_lines_and_limit(self):
+        text = "\n".join(f"line {i} " + "x" * 50 for i in range(300))
+        parts = split_message(text, limit=1000)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(p) <= 1000 for p in parts))
+        self.assertEqual("\n".join(parts), text)
+
+    def test_split_message_short_text_untouched(self):
+        self.assertEqual(split_message("abc", 4000), ["abc"])
+
+    def test_scrub_hides_bot_token(self):
+        err = "400 Client Error: Bad Request for url: https://api.telegram.org/bot1935630517:AAH_SLCc-elmcdvDS/sendMessage"
+        out = scrub(err)
+        self.assertNotIn("AAH_SLCc", out)
+        self.assertNotIn("1935630517", out)
+        self.assertIn("sendMessage", out)
 
 
 if __name__ == "__main__":
