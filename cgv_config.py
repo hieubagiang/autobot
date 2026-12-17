@@ -15,6 +15,7 @@ MIN_INTERVAL = 30
 SESSION_FILE = os.path.join("data", "cgv_session.json")
 DUMP_DIR = os.path.join("data", "cgv_dump")
 LOGIN_DEBUG_PNG = os.path.join("data", "cgv_login_debug.png")
+LOGIN_DEBUG_TXT = os.path.join("data", "cgv_login_debug.txt")
 
 DEFAULTS = {
     "movie_id": "26029800",

@@ -10,20 +10,22 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import sys
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
-from cgv_config import LOGIN_DEBUG_PNG, SESSION_FILE, scrub
+from cgv_config import LOGIN_DEBUG_PNG, LOGIN_DEBUG_TXT, SESSION_FILE, scrub
 from cgv_session import UA
 
 LOGIN_URL = "https://www.cgv.vn/default/customer/account/login/"
 MAX_ATTEMPTS = 3
 TERMINAL = {"success", "failed", "error", "cancelled", "timeout"}
 _CAPTCHA_WORDS = ("captcha", "ký tự", "mã xác", "mã bảo mật", "hình ảnh")  # "Sai mã bảo mật." observed live
-_ERROR_SELECTORS = ["#correct", ".error-msg", ".messages", ".validation-advice", ".captcha-error", ".mage-error"]
+_ERROR_SELECTORS = ["#correct", ".error-msg", ".messages", ".validation-advice", ".captcha-error", ".mage-error",
+                    ".validation-failed", ".error", ".alert", ".message", "[class*=\"error\"]", "[class*=\"alert\"]"]
 
 
 @dataclass
@@ -203,9 +205,49 @@ class PlaywrightDriver:
         self._browser = self._pw.chromium.launch(**kwargs)
         self._ctx = self._browser.new_context(user_agent=UA, locale="vi-VN", viewport={"width": 1280, "height": 900})
         self._page = self._ctx.new_page()
+        self._posts = []
+        self._page.on("response", self._on_response)
         self._page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=45000)
         self._fill_credentials()
         return self._captcha_png()
+
+    def _on_response(self, resp) -> None:
+        """Remember responses to POSTs (e.g. the login call) for diagnostics. Request bodies are never stored."""
+        try:
+            if resp.request.method == "POST" and "cgv.vn" in resp.url:
+                self._posts.append((resp.url, resp.status, resp.headers.get("content-type", ""), resp.text()[:1500]))
+        except Exception:
+            pass
+
+    def write_debug(self) -> None:
+        """Screenshot + text dump when the outcome of a login attempt could not be classified."""
+        p = self._page
+        os.makedirs(os.path.dirname(LOGIN_DEBUG_PNG) or ".", exist_ok=True)
+        try:
+            p.screenshot(path=LOGIN_DEBUG_PNG)
+        except Exception:
+            pass
+        parts = [f"url: {p.url}"]
+        for sel in ("#correct", "#cgv-login-form"):
+            try:
+                html = p.locator(sel).first.evaluate("e => e.outerHTML")
+                # never keep field values (email/password) in the dump
+                html = re.sub(r'value="[^"]*"', 'value="***"', html)
+                parts.append(f"--- {sel} outerHTML ---\n{html[:2500]}")
+            except Exception as e:
+                parts.append(f"--- {sel}: {type(e).__name__}")
+        try:
+            parts.append("--- body text (first 800) ---\n" + p.locator("body").inner_text(timeout=2000)[:800])
+        except Exception:
+            pass
+        for url, status, ctype, body in getattr(self, "_posts", [])[-5:]:
+            parts.append(f"--- POST response {status} {ctype} {url} ---\n{body}")
+        text = scrub("\n".join(parts))
+        for s in (self._email, self._password):
+            if s:
+                text = text.replace(s, "***")
+        with open(LOGIN_DEBUG_TXT, "w", encoding="utf-8") as f:
+            f.write(text)
 
     def _fill_credentials(self) -> None:
         p = self._page
@@ -244,11 +286,11 @@ class PlaywrightDriver:
             except Exception:
                 continue  # page navigating
         try:
-            os.makedirs(os.path.dirname(LOGIN_DEBUG_PNG), exist_ok=True)
-            p.screenshot(path=LOGIN_DEBUG_PNG)
+            self.write_debug()
         except Exception:
             pass
-        return LoginResult("failed", detail=f"Không nhận được kết quả đăng nhập (ảnh debug trên server: {LOGIN_DEBUG_PNG}).")
+        return LoginResult("failed", detail=f"Không nhận được kết quả đăng nhập (chẩn đoán trên server: {LOGIN_DEBUG_PNG}, "
+                                            f"{LOGIN_DEBUG_TXT}).")
 
     def save_state(self, path: str) -> None:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -264,7 +306,7 @@ class PlaywrightDriver:
                 pass
 
 
-def smoke(png_path: str, bad_submit: bool) -> None:
+def smoke(png_path: str, bad_submit: bool, debug_dump: bool = False) -> None:
     """Server smoke test with a dummy account: open the page, save the captcha image, optionally submit a deliberately
     wrong captcha to observe the error markup. Never uses real credentials and never solves the captcha."""
     d = PlaywrightDriver()
@@ -276,6 +318,9 @@ def smoke(png_path: str, bad_submit: bool) -> None:
         if bad_submit:
             r = d.submit("0000")
             print("bad submit ->", r.status, "|", r.detail[:200], "| new png:", bool(r.png))
+        if debug_dump:
+            d.write_debug()
+            print("debug files written:", LOGIN_DEBUG_PNG, LOGIN_DEBUG_TXT)
     finally:
         d.close()
 
@@ -286,6 +331,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", metavar="PNG_PATH")
     ap.add_argument("--bad-submit", action="store_true")
+    ap.add_argument("--debug-dump", action="store_true")
     a = ap.parse_args()
     if a.smoke:
-        smoke(a.smoke, a.bad_submit)
+        smoke(a.smoke, a.bad_submit, a.debug_dump)
