@@ -22,7 +22,7 @@ from cgv_session import UA
 LOGIN_URL = "https://www.cgv.vn/default/customer/account/login/"
 MAX_ATTEMPTS = 3
 TERMINAL = {"success", "failed", "error", "cancelled", "timeout"}
-_CAPTCHA_WORDS = ("captcha", "ký tự", "mã xác", "hình ảnh")
+_CAPTCHA_WORDS = ("captcha", "ký tự", "mã xác", "mã bảo mật", "hình ảnh")  # "Sai mã bảo mật." observed live
 _ERROR_SELECTORS = ["#correct", ".error-msg", ".messages", ".validation-advice", ".captcha-error", ".mage-error"]
 
 
@@ -31,6 +31,12 @@ class LoginResult:
     status: str  # "ok" | "bad_captcha" | "failed"
     detail: str = ""
     png: Optional[bytes] = None
+
+
+def classify_error(text: str) -> str:
+    """CGV's on-page error text -> "bad_captcha" (retry with a fresh image) or "failed" (credentials etc.)."""
+    low = (text or "").lower()
+    return "bad_captcha" if any(w in low for w in _CAPTCHA_WORDS) else "failed"
 
 
 def _clean(text: str, secrets: Tuple[str, ...]) -> str:
@@ -232,7 +238,7 @@ class PlaywrightDriver:
                     return LoginResult("ok")
                 err = self._error_text()
                 if err:
-                    if any(w in err.lower() for w in _CAPTCHA_WORDS):
+                    if classify_error(err) == "bad_captcha":
                         return LoginResult("bad_captcha", detail=err, png=self._captcha_png())
                     return LoginResult("failed", detail=err)
             except Exception:

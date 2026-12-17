@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cgv_login import LoginFlow, LoginManager, LoginResult
+from cgv_login import LoginFlow, LoginManager, LoginResult, classify_error
 from cgv_session import check_session
 
 
@@ -109,6 +109,16 @@ class LoginFlowTests(unittest.TestCase):
         ev = run_flow(d, [])
         self.assertEqual(kinds(ev), ["error"])
         self.assertNotIn("s3cret-pw", ev[0][1]["detail"])
+
+
+class ClassifyErrorTests(unittest.TestCase):
+    def test_wrong_captcha_message_seen_on_cgv(self):
+        self.assertEqual(classify_error("Sai mã bảo mật."), "bad_captcha")  # observed live 17/12/2026
+        self.assertEqual(classify_error("Vui lòng nhập ký tự bên dưới"), "bad_captcha")
+
+    def test_other_errors_are_failures(self):
+        self.assertEqual(classify_error("Email hoặc mật khẩu không đúng"), "failed")
+        self.assertEqual(classify_error("Tài khoản bị khoá"), "failed")
 
 
 class ManagerTests(unittest.TestCase):
