@@ -6,7 +6,8 @@ from datetime import date
 import cgv_control
 from cgv_client import parse_movie_page, parse_movie_url, parse_now_showing
 from cgv_config import DEFAULTS, load_config, save_config
-from cgv_control import Paths, handle, select_movie
+from cgv_control import Paths, handle, resolve_seat_url, select_movie
+from cgv_dump import is_booking_url
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 TODAY = date(2026, 12, 11)
@@ -24,6 +25,12 @@ class FakeNet:
             "20261221": read("cgv_20261221.html"),
             "20261220": read("cgv_20261220.html"),
         }
+
+    session = "none"
+
+    def session_status(self, path):
+        self.calls.append(("session",))
+        return self.session
 
     def movie_page(self, url):
         self.calls.append(("movie_page", url))
@@ -77,7 +84,40 @@ class ControlTests(unittest.TestCase):
         text, markup = self.run_cmd("")
         for needle in ("AVENGERS", "26029800", "21/12/2026", "Vincom Royal City", "1 phút"):
             self.assertIn(needle, text)
+        self.assertEqual(self.net.calls, [("session",)])  # only the cheap session check; no schedule/page fetches
+
+    def test_status_shows_session_line(self):
+        for state, needle in (("none", "chưa đăng nhập"), ("ok", "còn hiệu lực"), ("expired", "hết hạn"), ("error", "không kiểm tra")):
+            with self.subTest(state=state):
+                self.net.session = state
+                self.assertIn(needle, self.run_cmd("")[0])
+                self.assertIn("/cgv login", self.run_cmd("")[0])
+
+    def test_is_booking_url(self):
+        self.assertTrue(is_booking_url("https://www.cgv.vn/default/cinemas/booking/tickets/site/054/seq/15514286/dy/20261220"))
+        for bad in ("https://evil.com/default/cinemas/booking/tickets/x", "http://www.cgv.vn/default/cinemas/booking/tickets/x",
+                    "https://www.cgv.vn/default/customer/account/", ""):
+            with self.subTest(bad=bad):
+                self.assertFalse(is_booking_url(bad))
+
+    def test_seat_url_default_is_first_wishlist_showtime(self):
+        save_config(self.paths.config, dict(DEFAULTS, date="20261220"))
+        url, err = resolve_seat_url("", self.paths, self.net)
+        self.assertIsNone(err)
+        self.assertTrue(url.endswith("/site/054/seq/15514286/dy/20261220"))
+
+    def test_seat_url_explicit_valid_and_foreign(self):
+        good = "https://www.cgv.vn/default/cinemas/booking/tickets/site/054/seq/1/dy/20261220"
+        self.assertEqual(resolve_seat_url(good, self.paths, self.net), (good, None))
+        url, err = resolve_seat_url("https://evil.com/x", self.paths, self.net)
+        self.assertIsNone(url)
+        self.assertIn("❌", err)
         self.assertEqual(self.net.calls, [])
+
+    def test_seat_url_no_wishlist_cinema_on_date(self):
+        url, err = resolve_seat_url("", self.paths, self.net)  # 21/12 fixture has no Royal City
+        self.assertIsNone(url)
+        self.assertIn("❌", err)
 
     def test_poll_saved_and_rejected(self):
         self.assertIn("30 phút", self.run_cmd("poll 30m")[0])

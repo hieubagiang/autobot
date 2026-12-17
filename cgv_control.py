@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from cgv_dump import is_booking_url
+from cgv_session import check_session
 from cgv_client import (
     NOW_SHOWING_URL,
     classify_response,
@@ -13,11 +15,13 @@ from cgv_client import (
     fetch_schedule,
     parse_movie_page,
     parse_movie_url,
+    match_wishlist,
     parse_now_showing,
     parse_schedule,
 )
 from cgv_config import (
     CONFIG_FILE,
+    SESSION_FILE,
     STATE_FILE,
     STATUS_FILE,
     load_config,
@@ -25,6 +29,7 @@ from cgv_config import (
     parse_cgv_date,
     parse_interval,
     read_status,
+    scrub,
     update_config,
 )
 
@@ -38,7 +43,9 @@ HELP = (
     "/cgv movie <link phim CGV> — chọn phim theo link\n"
     "/cgv date <dd/mm|dd/mm/yyyy> — ngày theo dõi\n"
     "/cgv cinema — danh sách rạp CGV (✅ = đang theo dõi)\n"
-    "/cgv cinema add <tên rạp> | /cgv cinema remove <tên rạp>"
+    "/cgv cinema add <tên rạp> | /cgv cinema remove <tên rạp>\n"
+    "/cgv login — đăng nhập CGV (bot gửi ảnh captcha, bạn gõ lại)\n"
+    "/cgv seatdump [link đặt vé] — lưu thô trang chọn ghế để phát triển sơ đồ ghế"
 )
 
 
@@ -47,6 +54,7 @@ class Paths:
     config: str = CONFIG_FILE
     status: str = STATUS_FILE
     state: str = STATE_FILE
+    session: str = SESSION_FILE
 
 
 class Net:
@@ -58,6 +66,9 @@ class Net:
 
     def schedule(self, movie_id: str, day: str) -> str:
         return fetch_schedule(movie_id, day)
+
+    def session_status(self, path: str) -> str:
+        return check_session(path)
 
 
 _TITLES: Dict[str, str] = {}  # movie_id -> title, filled when a list/link is shown (callback_data can't carry titles)
@@ -86,7 +97,37 @@ def known_cinemas(net, movie_id: str, day: str) -> List[str]:
     return sorted(names)
 
 
-def _status(paths: Paths) -> Reply:
+SESSION_LINES = {
+    "ok": "✅ còn hiệu lực",
+    "expired": "⚠️ hết hạn — gõ /cgv login",
+    "none": "chưa đăng nhập — gõ /cgv login",
+    "error": "không kiểm tra được (lỗi mạng?)",
+}
+
+
+def resolve_seat_url(arg: str, paths: Paths, net) -> "Tuple[Optional[str], Optional[str]]":
+    """(url, None) or (None, error). No arg -> first showtime of a wish-list cinema on the configured date."""
+    arg = (arg or "").strip()
+    if arg:
+        arg = arg.split()[0]
+        if not is_booking_url(arg):
+            return None, "❌ Link phải dạng https://www.cgv.vn/default/cinemas/booking/tickets/..."
+        return arg, None
+    cfg = load_config(paths.config)
+    try:
+        body = net.schedule(cfg["movie_id"], cfg["date"])
+    except Exception as e:
+        return None, f"❌ Không tải được lịch chiếu: {e}"
+    if classify_response(body) != "ok":
+        return None, "❌ Chưa có lịch chiếu cho ngày này."
+    matched = match_wishlist(parse_schedule(body), cfg["cinemas"])
+    for shows in matched.values():
+        if shows:
+            return shows[0].url, None
+    return None, f"❌ Chưa có rạp nào trong wish list ({', '.join(cfg['cinemas'])}) có suất ngày {pretty_date(cfg['date'])}."
+
+
+def _status(paths: Paths, net) -> Reply:
     cfg = load_config(paths.config)
     st = read_status(paths.status)
     prefix = f"{cfg['movie_id']}|{cfg['date']}|"
@@ -97,6 +138,7 @@ def _status(paths: Paths) -> Reply:
         f"🏢 Rạp: {', '.join(cfg['cinemas'])}",
         f"⏱ Poll: mỗi {pretty_interval(cfg['interval_s'])}",
         f"🔔 Đã báo: {', '.join(alerted) if alerted else 'chưa'}",
+        f"🔐 Phiên CGV: {SESSION_LINES.get(net.session_status(paths.session), SESSION_LINES['error'])}",
     ]
     if st:
         lines.append(f"🕒 Lần poll gần nhất: {st.get('at')} — {st.get('result')}"
@@ -203,7 +245,7 @@ def handle(rest: str, paths: Paths, net, today: date) -> Reply:
     sub, _, arg = (rest or "").strip().partition(" ")
     sub, arg = sub.lower(), arg.strip()
     if sub == "":
-        return _status(paths)
+        return _status(paths, net)
     if sub == "poll":
         try:
             seconds = parse_interval(arg)

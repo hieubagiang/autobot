@@ -40,3 +40,8 @@ data/cgv_watch_config.json
 data/cgv_watch_config.json.tmp
 data/cgv_watch_status.json
 data/cgv_watch_status.json.tmp
+
+# CGV login session (cookies = account access), raw seat-page dumps, login debug screenshot
+data/cgv_session.json
+data/cgv_dump/
+data/cgv_login_debug.png

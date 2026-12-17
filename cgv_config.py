@@ -12,6 +12,9 @@ CONFIG_FILE = os.path.join("data", "cgv_watch_config.json")
 STATUS_FILE = os.path.join("data", "cgv_watch_status.json")
 STATE_FILE = os.path.join("data", "cgv_watch_state.json")
 MIN_INTERVAL = 30
+SESSION_FILE = os.path.join("data", "cgv_session.json")
+DUMP_DIR = os.path.join("data", "cgv_dump")
+LOGIN_DEBUG_PNG = os.path.join("data", "cgv_login_debug.png")
 
 DEFAULTS = {
     "movie_id": "26029800",
@@ -132,3 +135,8 @@ def load_state(path: str) -> dict:
 
 def save_state(path: str, state: dict) -> None:
     _atomic_write(path, state)
+
+
+def scrub(text: str) -> str:
+    """Hide bot tokens (…/bot<id>:<secret>/…) that requests embeds in exception messages."""
+    return re.sub(r"bot\d+:[\w-]+", "bot***", text)

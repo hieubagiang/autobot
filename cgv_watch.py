@@ -37,6 +37,7 @@ from cgv_config import (
     read_status,
     save_config,
     save_state,
+    scrub,
     write_status,
 )
 from tqtt_client import load_env_file, send_telegram_message
@@ -97,11 +98,6 @@ def idle_wait(seconds: float, config_path: str, tick: float = 2.0, sleep: Callab
 
 
 TELEGRAM_LIMIT = 4000  # Telegram rejects text > 4096 chars with 400 Bad Request
-
-
-def scrub(text: str) -> str:
-    """Hide bot tokens (…/bot<id>:<secret>/…) that requests embeds in exception messages."""
-    return re.sub(r"bot\d+:[\w-]+", "bot***", text)
 
 
 def describe_error(e: Exception) -> str:

@@ -31,6 +31,7 @@ Usage:
 """
 
 import html
+import json
 import os
 import random
 import re
@@ -67,6 +68,8 @@ from xeca_control import (
     service_control,
 )
 import cgv_control
+import cgv_dump
+import cgv_login
 from xeca_auto_book import describe_plan, plan_booking
 from xeca_state import DEFAULT_STATE_FILE, get_item, get_passenger_info, set_passenger, update_item
 
@@ -245,6 +248,12 @@ class Bot:
         self.instant_threads = {}  # item_id -> {"stop_event": Event, "thread": Thread}
         self.cgv_paths = cgv_control.Paths()
         self.cgv_net = cgv_control.Net()
+        self.cgv_dump_fn = cgv_dump.dump_booking_page
+        self.cgv_dump_running = False
+        # Captcha is typed by the human (hard rule) — see cgv_login.py.
+        self.cgv_login = cgv_login.LoginManager(
+            self.cgv_login_event, cgv_login.PlaywrightDriver,
+            lambda: (os.environ.get("CGV_EMAIL"), os.environ.get("CGV_PASSWORD")), self.cgv_paths.session)
 
     def send(self, text: str, parse_mode: str | None = None, reply_markup: dict | None = None):
         payload = {"chat_id": self.chat_id, "text": text}
@@ -255,6 +264,37 @@ class Bot:
         resp = requests.post(f"{self.api}/sendMessage", json=payload, timeout=20)
         resp.raise_for_status()
         return resp.json()
+
+    def send_photo(self, png: bytes, caption: str, reply_markup: dict | None = None):
+        data = {"chat_id": self.chat_id, "caption": caption}
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup)
+        resp = requests.post(f"{self.api}/sendPhoto", data=data, files={"photo": ("captcha.png", png, "image/png")},
+                             timeout=30)
+        resp.raise_for_status()
+        return resp.json()
+
+    def cgv_login_event(self, kind: str, **data):
+        """Called from the login worker thread; relays progress to the chat."""
+        try:
+            if kind == "captcha":
+                caption = (f"🔐 Captcha CGV (lần {data.get('attempt', 1)}/{cgv_login.MAX_ATTEMPTS})"
+                           f"{data.get('note', '')}\nGõ đúng các ký tự trong ảnh rồi gửi cho tôi.")
+                markup = {"inline_keyboard": [[{"text": "🔄 Ảnh khác", "callback_data": "cgvlogin:refresh"},
+                                               {"text": "❌ Huỷ", "callback_data": "cgvlogin:cancel"}]]}
+                self.send_photo(data["png"], caption, markup)
+                return
+            text = {
+                "success": "✅ Đã đăng nhập CGV, phiên đã lưu. Gõ /cgv để xem trạng thái phiên.",
+                "failed": f"❌ Đăng nhập thất bại: {data.get('detail', '')}",
+                "error": f"❌ Lỗi khi đăng nhập CGV: {data.get('detail', '')}",
+                "cancelled": "Đã huỷ đăng nhập CGV.",
+                "timeout": "⌛ Quá lâu không có captcha — đã đóng trình duyệt. Gõ /cgv login để thử lại.",
+            }.get(kind)
+            if text:
+                self.send(text)
+        except Exception:
+            traceback.print_exc()
 
     def set_commands(self):
         try:
@@ -306,6 +346,12 @@ class Bot:
         if not text or from_id != self.chat_id:
             if text:
                 print(f"[BOT] Ignoring message from unauthorized chat_id={from_id}")
+            return
+
+        # CGV login: while a captcha image is awaiting an answer, the next plain (non-command) message IS the captcha.
+        if self.cgv_login.waiting() and not text.startswith("/"):
+            self.cgv_login.answer(text)
+            self.send("⏳ Đang gửi captcha…")
             return
 
         # Button-driven "reply with a time" flow (see cb_settime) — a bare non-command
@@ -374,6 +420,13 @@ class Bot:
                 reply = self.cb_settime(item_id)
             elif action == "paid":
                 reply = self.cmd_paid(item_id)
+            elif action == "cgvlogin":
+                if item_id == "refresh":
+                    self.cgv_login.refresh()
+                    reply = "🔄 Đang lấy ảnh captcha mới…"
+                else:
+                    self.cgv_login.cancel()
+                    reply = ""
             elif action == "cgvmovie":
                 reply = cgv_control.select_movie(item_id, self.cgv_paths, self.cgv_net)
             else:
@@ -575,7 +628,37 @@ class Bot:
         self.send(f"<pre>{html.escape(logs[-3500:])}</pre>", parse_mode="HTML")
         return ""
 
+    def cgv_seatdump(self, arg: str) -> str:
+        if self.cgv_net.session_status(self.cgv_paths.session) != "ok":
+            return "⚠️ Cần phiên CGV còn hiệu lực — gõ /cgv login trước."
+        url, err = cgv_control.resolve_seat_url(arg, self.cgv_paths, self.cgv_net)
+        if err:
+            return err
+        if self.cgv_dump_running:
+            return "⏳ Đang lưu một trang ghế khác, đợi xong rồi thử lại."
+        self.cgv_dump_running = True
+
+        def work():
+            try:
+                s = self.cgv_dump_fn(url, self.cgv_paths.session, cgv_dump.DUMP_ROOT)
+                warn = "\n⚠️ Bị chuyển về trang đăng nhập — phiên có thể đã hết hạn." if s.get("login_redirect") else ""
+                self.send(f"✅ Đã lưu trang ghế: {s['dir']}\nHTTP {s['status']} · {s['html_bytes']} byte · "
+                          f"{s['xhr']} XHR · 'seat' xuất hiện {s['seat_markers']} lần{warn}")
+            except Exception as e:
+                traceback.print_exc()
+                self.send(f"❌ Lưu trang ghế lỗi: {cgv_control.scrub(str(e))[:300]}")
+            finally:
+                self.cgv_dump_running = False
+
+        threading.Thread(target=work, name="cgv-dump", daemon=True).start()
+        return "⏳ Đang lưu trang ghế (khoảng 30–60 giây)…"
+
     def cmd_cgv(self, rest: str) -> str:
+        sub, _, arg = rest.strip().partition(" ")
+        if sub.lower() == "login":
+            return self.cgv_login.start()
+        if sub.lower() == "seatdump":
+            return self.cgv_seatdump(arg)
         text, markup = cgv_control.handle(rest, self.cgv_paths, self.cgv_net, datetime.now().date())
         if markup:
             self.send(text, reply_markup=markup)
@@ -662,6 +745,11 @@ class Bot:
         )
 
     def cmd_cancel(self) -> str:
+        if self.cgv_login.running():
+            self.cgv_login.cancel()
+            self.pending_time_request = None
+            self.pending_confirm = None
+            return "Đã huỷ."
         if not self.pending_time_request and not self.pending_confirm:
             return "Không có thao tác nào đang chờ để huỷ."
         self.pending_time_request = None

@@ -58,6 +58,17 @@ Báo Telegram khi rạp trong wish list (mặc định `Vincom Royal City`) mở
 /cgv cinema remove <tên rạp>
 ```
 
+**Đăng nhập CGV qua Telegram** (cần để xem sơ đồ ghế; captcha do **bạn** gõ, bot không giải captcha):
+
+```
+/cgv login            bot mở Chromium, điền CGV_EMAIL/CGV_PASSWORD (.env trên server), gửi ảnh captcha → bạn gõ ký tự trong ảnh
+                      (nút 🔄 Ảnh khác / ❌ Huỷ; sai captcha tối đa 3 lần; /cancel cũng huỷ được)
+/cgv                  có thêm dòng 🔐 trạng thái phiên (còn hiệu lực / hết hạn / chưa đăng nhập)
+/cgv seatdump [link]  lưu thô trang chọn ghế (HTML sau JS + XHR + ảnh) vào data/cgv_dump/<seq>/ để phát triển sơ đồ ghế
+```
+
+Phiên lưu ở `data/cgv_session.json` (chứa cookie đăng nhập — đã gitignore).
+
 Cấu hình lưu ở `data/cgv_watch_config.json` (cờ dòng lệnh chỉ dùng để tạo file lần đầu). Dòng lệnh:
 
 ```bash
