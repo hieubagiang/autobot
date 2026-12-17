@@ -206,6 +206,7 @@ class PlaywrightDriver:
         self._ctx = self._browser.new_context(user_agent=UA, locale="vi-VN", viewport={"width": 1280, "height": 900})
         self._page = self._ctx.new_page()
         self._posts = []
+        self._waf_rejected = None
         self._page.on("response", self._on_response)
         self._page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=45000)
         self._fill_credentials()
@@ -215,7 +216,11 @@ class PlaywrightDriver:
         """Remember responses to POSTs (e.g. the login call) for diagnostics. Request bodies are never stored."""
         try:
             if resp.request.method == "POST" and "cgv.vn" in resp.url:
-                self._posts.append((resp.url, resp.status, resp.headers.get("content-type", ""), resp.text()[:1500]))
+                body = resp.text()[:1500]
+                self._posts.append((resp.url, resp.status, resp.headers.get("content-type", ""), body))
+                if "Request Rejected" in body:
+                    self._waf_rejected = re.search(r"support ID is: <?(\d+)", body).group(1) if re.search(
+                        r"support ID is: <?(\d+)", body) else "?"
         except Exception:
             pass
 
@@ -271,10 +276,18 @@ class PlaywrightDriver:
         p = self._page
         self._fill_credentials()
         p.fill('input[name="captcha[user_login]"]', text)
+        self._waf_rejected = None
         p.click("#cgv-btnlogin")
         deadline = time.time() + 20
         while time.time() < deadline:
             time.sleep(0.7)
+            if self._waf_rejected:
+                try:
+                    self.write_debug()
+                except Exception:
+                    pass
+                return LoginResult("failed", detail=f"CGV chặn yêu cầu đăng nhập (tường lửa 'Request Rejected', mã {self._waf_rejected}). "
+                                                    "Không phải do sai captcha hay mật khẩu.")
             try:
                 if self._logged_in():
                     return LoginResult("ok")
@@ -306,7 +319,7 @@ class PlaywrightDriver:
                 pass
 
 
-def smoke(png_path: str, bad_submit: bool, debug_dump: bool = False) -> None:
+def smoke(png_path: str, bad_submit: bool, debug_dump: bool = False, wait: float = 0) -> None:
     """Server smoke test with a dummy account: open the page, save the captcha image, optionally submit a deliberately
     wrong captcha to observe the error markup. Never uses real credentials and never solves the captcha."""
     d = PlaywrightDriver()
@@ -316,6 +329,9 @@ def smoke(png_path: str, bad_submit: bool, debug_dump: bool = False) -> None:
             f.write(png)
         print(f"captcha image: {len(png)} bytes -> {png_path} (headless={d.headless})")
         if bad_submit:
+            if wait:
+                print(f"waiting {wait}s before submit (simulating a human typing)…")
+                time.sleep(wait)
             r = d.submit("0000")
             print("bad submit ->", r.status, "|", r.detail[:200], "| new png:", bool(r.png))
         if debug_dump:
@@ -332,6 +348,7 @@ if __name__ == "__main__":
     ap.add_argument("--smoke", metavar="PNG_PATH")
     ap.add_argument("--bad-submit", action="store_true")
     ap.add_argument("--debug-dump", action="store_true")
+    ap.add_argument("--wait", type=float, default=0)
     a = ap.parse_args()
     if a.smoke:
-        smoke(a.smoke, a.bad_submit, a.debug_dump)
+        smoke(a.smoke, a.bad_submit, a.debug_dump, a.wait)
