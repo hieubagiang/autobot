@@ -63,6 +63,15 @@ class BotHookTests(unittest.TestCase):
             self.bot.handle_callback_query({"id": "2", "from": {"id": 42}, "data": "cgvmovie:26028100"})
         self.assertEqual(load_config(self.bot.cgv_paths.config)["movie_id"], "26028100")
 
+    def test_default_login_manager_rereads_env_file(self):
+        env = os.path.join(self.tmp.name, "env")
+        open(env, "w").write("X=1\n")
+        bot = bot_mod.Bot("TOKEN", "42", os.path.join(self.tmp.name, "x.json"), env)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(bot.cgv_login._creds(), (None, None))
+            open(env, "a").write("CGV_EMAIL=a@b.c\nCGV_PASSWORD=pw\n")  # edited after the bot started
+            self.assertEqual(bot.cgv_login._creds(), ("a@b.c", "pw"))
+
     def test_login_without_credentials_explains(self):
         self.bot.cgv_login = LoginManager(self.bot.cgv_login_event, lambda: self.driver, lambda: (None, None), "s.json")
         self.assertIn("CGV_EMAIL", self.bot.dispatch("/cgv login"))

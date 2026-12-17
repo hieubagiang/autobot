@@ -67,6 +67,7 @@ from xeca_control import (
     run_booking,
     service_control,
 )
+import cgv_config
 import cgv_control
 import cgv_dump
 import cgv_login
@@ -253,7 +254,7 @@ class Bot:
         # Captcha is typed by the human (hard rule) — see cgv_login.py.
         self.cgv_login = cgv_login.LoginManager(
             self.cgv_login_event, cgv_login.PlaywrightDriver,
-            lambda: (os.environ.get("CGV_EMAIL"), os.environ.get("CGV_PASSWORD")), self.cgv_paths.session)
+            lambda: cgv_config.cgv_credentials(self.env_file), self.cgv_paths.session)
 
     def send(self, text: str, parse_mode: str | None = None, reply_markup: dict | None = None):
         payload = {"chat_id": self.chat_id, "text": text}

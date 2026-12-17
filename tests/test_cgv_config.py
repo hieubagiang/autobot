@@ -3,12 +3,14 @@ import os
 import tempfile
 import unittest
 from datetime import date
+from unittest import mock
 
 from cgv_config import (
     DEFAULTS,
     load_config,
     parse_cgv_date,
     parse_interval,
+    cgv_credentials,
     read_status,
     save_config,
     update_config,
@@ -55,6 +57,34 @@ class ConfigTests(unittest.TestCase):
         write_status(p, result="none", cinemas=51)
         self.assertEqual(read_status(p)["cinemas"], 51)
         self.assertIn("at", read_status(p))
+
+
+class CredentialsTests(unittest.TestCase):
+    """Regression 17/12: bot read CGV_* from os.environ loaded at startup, so a .env edited afterwards was ignored."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = os.path.join(self.tmp.name, ".env")
+
+    def test_reads_file_fresh_each_call(self):
+        with open(self.env, "w") as f:
+            f.write("TELEGRAM_BOT_TOKEN=x\n")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(cgv_credentials(self.env), (None, None))
+            with open(self.env, "a") as f:
+                f.write("CGV_EMAIL=me@example.com\nCGV_PASSWORD=pa=ss#w0rd\n")
+            self.assertEqual(cgv_credentials(self.env), ("me@example.com", "pa=ss#w0rd"))
+
+    def test_strips_quotes_and_ignores_comments(self):
+        with open(self.env, "w") as f:
+            f.write("# c\nCGV_EMAIL=\"me@example.com\"\nCGV_PASSWORD='pw'\n")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(cgv_credentials(self.env), ("me@example.com", "pw"))
+
+    def test_missing_file_falls_back_to_environment(self):
+        with mock.patch.dict(os.environ, {"CGV_EMAIL": "e", "CGV_PASSWORD": "p"}, clear=True):
+            self.assertEqual(cgv_credentials(os.path.join(self.tmp.name, "nope")), ("e", "p"))
 
 
 class ParseTests(unittest.TestCase):

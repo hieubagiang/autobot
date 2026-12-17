@@ -140,3 +140,27 @@ def save_state(path: str, state: dict) -> None:
 def scrub(text: str) -> str:
     """Hide bot tokens (…/bot<id>:<secret>/…) that requests embeds in exception messages."""
     return re.sub(r"bot\d+:[\w-]+", "bot***", text)
+
+
+def read_env_file(path: str = ".env") -> dict:
+    """Fresh KEY=VALUE parse of a .env file (no os.environ side effects). Missing file -> {}."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                out[key.strip()] = value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def cgv_credentials(env_file: str = ".env"):
+    """(email, password) from the .env file as it is NOW (so edits apply without restarting the bot), falling back to
+    the process environment."""
+    fresh = read_env_file(env_file)
+    return (fresh.get("CGV_EMAIL") or os.environ.get("CGV_EMAIL"),
+            fresh.get("CGV_PASSWORD") or os.environ.get("CGV_PASSWORD"))
