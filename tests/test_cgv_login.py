@@ -169,8 +169,8 @@ class SessionTests(unittest.TestCase):
             json.dump({"cookies": [{"name": "frontend", "value": "abc", "domain": "www.cgv.vn", "path": "/"}],
                        "origins": []}, f)
 
-    def fake_http(self, status, location=""):
-        resp = mock.Mock(status_code=status, headers={"Location": location})
+    def fake_http(self, status, location="", text=""):
+        resp = mock.Mock(status_code=status, headers={"Location": location}, text=text)
         http = mock.Mock()
         http.get.return_value = resp
         return http
@@ -183,6 +183,11 @@ class SessionTests(unittest.TestCase):
         http = self.fake_http(200)
         self.assertEqual(check_session(self.path, http=http), "ok")
         self.assertEqual(http.get.call_args.kwargs["cookies"], {"frontend": "abc"})
+
+    def test_200_waf_rejection_page_is_not_ok(self):
+        self.write_state()
+        page = "<html><head><title>Request Rejected</title></head><body>The requested URL was rejected.</body></html>"
+        self.assertEqual(check_session(self.path, http=self.fake_http(200, text=page)), "error")
 
     def test_redirect_to_login_is_expired(self):
         self.write_state()

@@ -35,7 +35,8 @@ def check_session(path: str, http=requests, timeout: int = 20) -> str:
     except Exception:
         return "error"
     if resp.status_code == 200:
-        return "ok"
+        # the WAF's "Request Rejected" page is also HTTP 200 — never count it as a valid session
+        return "error" if "Request Rejected" in (resp.text or "") else "ok"
     if resp.status_code in (301, 302, 303, 307) and "login" in (resp.headers.get("Location") or ""):
         return "expired"
     return "error"
