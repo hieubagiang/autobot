@@ -7,6 +7,7 @@ import datetime
 import os
 import random
 import time
+import unicodedata
 import uuid
 
 import requests
@@ -588,6 +589,33 @@ def payment_status_changed(ticket_detail: dict) -> int | None:
     payment_status = (ticket_detail.get("payment") or {}).get("paymentStatus")
     if payment_status is not None and payment_status != PAYMENT_STATUS_UNPAID:
         return payment_status
+    return None
+
+
+NOT_YET_OPEN_PHRASE = "chưa mở bán"
+
+
+def not_yet_open_rule(special_rules: list[dict], depart_date: int, bus_stage_id) -> dict | None:
+    """The rule saying sale for `depart_date` has not opened yet, or None. This is the only
+    block instant mode trusts as a hard gate: the same not_allow_book flag is also used for
+    informational banners on dates that ARE bookable (2026-08-10, holiday payment deadline),
+    so the flag alone is not enough — the message must say the sale is not open."""
+    try:
+        bus_stage_id = int(bus_stage_id)
+    except (TypeError, ValueError):
+        bus_stage_id = None
+
+    for rule in special_rules or []:
+        if rule.get("bus_stage_id") not in (-1, None, bus_stage_id):
+            continue
+        from_date, to_date = rule.get("from_date"), rule.get("to_date")
+        if from_date is None or to_date is None or not (from_date <= depart_date <= to_date):
+            continue
+        if not (rule.get("not_allow_book") or rule.get("not_allow_sell")):
+            continue
+        messages = " ".join(str(rule.get(k) or "") for k in ("book_msg", "sell_msg", "warning_msg"))
+        if NOT_YET_OPEN_PHRASE in unicodedata.normalize("NFC", messages).casefold():
+            return rule
     return None
 
 

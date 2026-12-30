@@ -34,6 +34,7 @@ from xeca_client import (
     is_coastal_route,
     is_sale_open,
     load_env_file,
+    not_yet_open_rule,
     rank_bus_times,
     select_seats,
     send_telegram_message,
@@ -156,7 +157,8 @@ def _fetch_detail(client: XecaClient, depart_date: int, direction: dict, bus_tim
 
 def find_best_available_bus(client: XecaClient, depart_date: int, direction: dict, quantity: int = 1,
                              allow_middle_seats: bool = False, depart_from: str | None = None,
-                             depart_to: str | None = None, bus_type: str = "ca_hai"):
+                             depart_to: str | None = None, bus_type: str = "ca_hai",
+                             require_sale_open: bool = False):
     """Tries EVERY bus_time of the day, in `rank_bus_times()` priority order (regular bus >
     Limousine, tối > chiều > sáng, latest first within a band), and returns the first one
     whose sale is open AND has >= quantity seats matching the seat preference. This is what
@@ -172,6 +174,11 @@ def find_best_available_bus(client: XecaClient, depart_date: int, direction: dic
     camping never locks a 05:00 bus just because it's the only one with seats when the
     user only wants an evening departure, or never locks a regular bus when only
     Limousine is wanted.
+
+    `require_sale_open=True` (instant mode) never picks a departure whose rules say the sale
+    has not opened yet (`xeca_client.not_yet_open_rule()`), even if its seatMap shows free
+    seats. When that rule covers the whole day, only one detail call is made per attempt, so
+    polling around the opening time stays fast.
 
     Raises SaleNotOpenError if no candidate's sale has opened yet, or NoSeatsAvailableError
     if sale is open but nothing currently has enough matching seats (both retryable —
@@ -201,8 +208,21 @@ def find_best_available_bus(client: XecaClient, depart_date: int, direction: dic
         raise NoSeatsAvailableError("Tất cả chuyến khớp điều kiện đều đã hết chỗ.")
 
     details_by_id = {}
-    with ThreadPoolExecutor(max_workers=min(FIND_BEST_BUS_MAX_WORKERS, len(candidates))) as pool:
-        futures = {pool.submit(_fetch_detail, client, depart_date, direction, bt): bt for bt in candidates}
+    if require_sale_open:
+        first = candidates[0]
+        try:
+            details_by_id[first["id"]] = _fetch_detail(client, depart_date, direction, first)
+        except Exception:
+            pass  # fall through to the normal fetch below
+        else:
+            rule = not_yet_open_rule(details_by_id[first["id"]].get("busStageSpecialRules", []),
+                                     depart_date, first.get("bus_stage_id"))
+            if rule and rule.get("bus_stage_id") in (-1, None) and rule.get("bus_time_id") in (-1, None):
+                raise SaleNotOpenError(f"Chưa mở bán: {rule.get('book_msg') or rule.get('sell_msg')}")
+
+    remaining = [bt for bt in candidates if bt["id"] not in details_by_id]
+    with ThreadPoolExecutor(max_workers=max(1, min(FIND_BEST_BUS_MAX_WORKERS, len(remaining)))) as pool:
+        futures = {pool.submit(_fetch_detail, client, depart_date, direction, bt): bt for bt in remaining}
         for future in as_completed(futures):
             bus_time = futures[future]
             try:
@@ -217,7 +237,14 @@ def find_best_available_bus(client: XecaClient, depart_date: int, direction: dic
         if detail is None:
             continue
 
-        # ALWAYS try selecting real seats first — never let is_sale_open() gate the
+        if require_sale_open:
+            rule = not_yet_open_rule(detail.get("busStageSpecialRules", []), depart_date,
+                                     bus_time.get("bus_stage_id"))
+            if rule:
+                last_reason = rule.get("book_msg") or rule.get("sell_msg")
+                continue
+
+        # Apart from that one gate, ALWAYS try selecting real seats first — never let is_sale_open() gate the
         # attempt. Confirmed live 2026-08-10: busStageSpecialRules reported
         # not_allow_book=1 (message "Vé thuộc dịp lễ...") purely as an informational
         # banner Xeca's own site shows on seat click — clicking through still booked
@@ -250,10 +277,12 @@ def find_best_available_bus(client: XecaClient, depart_date: int, direction: dic
 def plan_booking(client: XecaClient, depart_date: int, direction: dict, quantity: int = 1,
                   pickup_override: str | None = None, dropoff_override: str | None = None,
                   allow_middle_seats: bool = False, depart_from: str | None = None,
-                  depart_to: str | None = None, bus_type: str = "ca_hai") -> dict:
+                  depart_to: str | None = None, bus_type: str = "ca_hai",
+                  require_sale_open: bool = False) -> dict:
     bus_time, seats = find_best_available_bus(
         client, depart_date, direction, quantity, allow_middle_seats,
         depart_from=depart_from, depart_to=depart_to, bus_type=bus_type,
+        require_sale_open=require_sale_open,
     )
 
     pickup, dropoff, pickup_name, dropoff_name = resolve_points(

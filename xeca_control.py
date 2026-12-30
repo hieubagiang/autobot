@@ -267,7 +267,7 @@ def instant_lock_loop(item_id: str, stop_event, notify,
             try:
                 plan = plan_booking(client, item["depart_date"], direction, item.get("quantity", 1),
                                      item.get("pickup_name"), item.get("dropoff_name"),
-                                     allow_middle_seats=True,
+                                     allow_middle_seats=True, require_sale_open=True,
                                      depart_from=item.get("depart_from"), depart_to=item.get("depart_to"),
                                      bus_type=item.get("bus_type", "ca_hai"))
             except SaleNotOpenError as e:

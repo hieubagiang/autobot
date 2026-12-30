@@ -81,6 +81,13 @@ seat) to pick `SaleNotOpenError` vs `NoSeatsAvailableError` for retry-pacing/mes
 it no longer prevents a real attempt. Treat this rule's flags as advisory, not
 authoritative, anywhere a real API action follows.
 
+**One exception, instant mode (2026-12-30).** Unattended instant mode must not try to create
+orders for a date whose sale is not open (the seatMap still shows free seats then). It passes
+`require_sale_open=True`, which skips departures whose blocking rule message contains
+"chưa mở bán" (`xeca_client.not_yet_open_rule()`). Other blocking banners, like the holiday one
+above, still do not block. `/book` + `/confirm` is unchanged. If the agency rewords the
+not-open message, instant mode goes back to attempting.
+
 ## Seat map (`data.seatMap`)
 `objArea[]` — one entry per floor, `areaName` e.g. `"Tầng 1"`, `"Tầng 2"`. Each area has
 `objRow[].objSeat[]` with:
